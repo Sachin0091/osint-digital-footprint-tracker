@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OSINT Digital Footprint Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>OSINT Digital Footprint Tracker</h1>
+  <p class="subtitle">Local, free, open-source. Runs entirely on your machine — nothing is sent anywhere except the target platforms being queried.</p>
+  <p class="disclaimer">⚠️ Use only on yourself, on subjects who've given consent, or within an authorized research/CTF scope. See README for legal notes.</p>
+</header>
+
+<nav id="tabs">
+  <button class="tab-btn active" data-tab="profile">Full Profile</button>
+  <button class="tab-btn" data-tab="username">Username</button>
+  <button class="tab-btn" data-tab="email">Email</button>
+  <button class="tab-btn" data-tab="phone">Phone</button>
+  <button class="tab-btn" data-tab="image">Image / EXIF</button>
+  <button class="tab-btn" data-tab="graph">Correlation Graph</button>
+  <button class="tab-btn" data-tab="history">History</button>
+</nav>
+
+<main>
+  <section id="profile" class="tab-panel active">
+    <h2>Full Profile Scan</h2>
+    <div class="form-row">
+      <input id="p-username" placeholder="username">
+      <input id="p-email" placeholder="email@example.com">
+      <input id="p-phone" placeholder="+1 202 555 0143">
+      <button onclick="runProfile()">Run</button>
+      <button onclick="exportProfile('json')">Export JSON</button>
+      <button onclick="exportProfile('pdf')">Export PDF</button>
+    </div>
+    <div id="profile-result" class="result"></div>
+  </section>
+
+  <section id="username" class="tab-panel">
+    <h2>Username Enumeration</h2>
+    <div class="form-row">
+      <input id="u-name" placeholder="username">
+      <label class="checkbox-label"><input type="checkbox" id="u-permutations"> Check variants</label>
+      <button onclick="runUsername()">Search</button>
+    </div>
+    <div id="username-result" class="result"></div>
+  </section>
+
+  <section id="email" class="tab-panel">
+    <h2>Email OSINT</h2>
+    <div class="form-row">
+      <input id="e-address" placeholder="email@example.com">
+      <button onclick="runEmail()">Search</button>
+    </div>
+    <div id="email-result" class="result"></div>
+  </section>
+
+  <section id="phone" class="tab-panel">
+    <h2>Phone OSINT</h2>
+    <div class="form-row">
+      <input id="ph-number" placeholder="+1 202 555 0143">
+      <input id="ph-region" placeholder="Region (US)" style="max-width:100px">
+      <button onclick="runPhone()">Search</button>
+    </div>
+    <div id="phone-result" class="result"></div>
+  </section>
+
+  <section id="image" class="tab-panel">
+    <h2>Image / EXIF Analysis</h2>
+    <div class="form-row">
+      <input id="img-file" type="file" accept="image/*">
+      <button onclick="runImage()">Analyze</button>
+    </div>
+    <div id="image-result" class="result"></div>
+  </section>
+
+  <section id="graph" class="tab-panel">
+    <h2>Correlation Graph</h2>
+    <div class="form-row">
+      <input id="g-username" placeholder="username">
+      <input id="g-email" placeholder="email@example.com">
+      <input id="g-phone" placeholder="+1 202 555 0143">
+      <button onclick="runGraph()">Build graph</button>
+    </div>
+    <p class="muted">Nodes: target → identifiers (username/email/phone) → findings on each platform. Lines between an email and a username node mean the same handle was matched in both. Drag nodes to reposition, scroll to zoom, drag the background to pan, click a finding to open its URL.</p>
+    <div id="graph-result" class="result">
+      <div class="graph-wrap">
+        <canvas id="graph-canvas" width="900" height="520"></canvas>
+        <div id="graph-tooltip" class="graph-tooltip"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="history" class="tab-panel">
+    <h2>Scan History</h2>
+    <p class="muted">Every username/email/phone lookup is cached locally in SQLite (data/cache.db) with a timestamp, so you can re-run a scan later and see what changed.</p>
+    <div class="form-row">
+      <button onclick="loadHistory()">Refresh</button>
+    </div>
+    <div id="history-result" class="result"></div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
