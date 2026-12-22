@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>OSINT Digital Footprint Tracker</h1>
-  <p class="subtitle">Local, free, open-source. Runs entirely on your machine — nothing is sent anywhere except the target platforms being queried.</p>
+  <p class="subtitle">Local, free, open-source. Runs entirely on your machine — lookups go only to the platforms and breach services being queried.</p>
   <p class="disclaimer">⚠️ Use only on yourself, on subjects who've given consent, or within an authorized research/CTF scope. See README for legal notes.</p>
 </header>
 
@@ -17,7 +17,9 @@
   <button class="tab-btn active" data-tab="profile">Full Profile</button>
   <button class="tab-btn" data-tab="username">Username</button>
   <button class="tab-btn" data-tab="email">Email</button>
+  <button class="tab-btn" data-tab="leaks">Dark Web</button>
   <button class="tab-btn" data-tab="phone">Phone</button>
+  <button class="tab-btn" data-tab="password">Password</button>
   <button class="tab-btn" data-tab="image">Image / EXIF</button>
   <button class="tab-btn" data-tab="graph">Correlation Graph</button>
   <button class="tab-btn" data-tab="history">History</button>
@@ -56,6 +58,28 @@
     <div id="email-result" class="result"></div>
   </section>
 
+  <section id="leaks" class="tab-panel">
+    <h2>Dark Web and Leak Monitoring</h2>
+    <form class="form-row" id="leak-form">
+      <input id="l-target" placeholder="email, username or domain" aria-label="Email, username or domain">
+      <select id="l-type" aria-label="Type">
+        <option value="">Detect type</option>
+        <option value="email">Email</option>
+        <option value="username">Username</option>
+        <option value="domain">Domain</option>
+      </select>
+      <button type="submit">Check now</button>
+      <button type="button" id="l-watch">Add to watchlist</button>
+    </form>
+    <label class="checkbox-label consent"><input type="checkbox" id="l-authorized"> This is mine, or I have permission to monitor it (needed for the watchlist)</label>
+    <p class="muted">Searches known breaches, logs from password-stealing malware and ransomware leak sites, through public services that track them. It does not connect to the dark web itself, and leaked passwords or files are never shown.</p>
+    <div id="leak-result" class="result" aria-live="polite"></div>
+    <h2>Watchlist</h2>
+    <div class="form-row"><button id="watch-check">Check watchlist now</button></div>
+    <div id="watch-message" aria-live="polite"></div>
+    <div id="watch-result" class="result"></div>
+  </section>
+
   <section id="phone" class="tab-panel">
     <h2>Phone OSINT</h2>
     <div class="form-row">
@@ -64,6 +88,16 @@
       <button onclick="runPhone()">Search</button>
     </div>
     <div id="phone-result" class="result"></div>
+  </section>
+
+  <section id="password" class="tab-panel">
+    <h2>Password Breach Check</h2>
+    <form class="form-row" id="pw-form">
+      <input id="pw-value" type="password" placeholder="password to check" aria-label="Password to check" autocomplete="off">
+      <button type="submit">Check</button>
+    </form>
+    <p class="muted">The password is hashed in this page. Only the first 5 characters of the hash go to Have I Been Pwned; the password never leaves your browser.</p>
+    <div id="password-result" class="result" aria-live="polite"></div>
   </section>
 
   <section id="image" class="tab-panel">
@@ -83,12 +117,19 @@
       <input id="g-phone" placeholder="+1 202 555 0143">
       <button onclick="runGraph()">Build graph</button>
     </div>
-    <p class="muted">Nodes: target → identifiers (username/email/phone) → findings on each platform. Lines between an email and a username node mean the same handle was matched in both. Drag nodes to reposition, scroll to zoom, drag the background to pan, click a finding to open its URL.</p>
+    <p class="muted">A name match only means the handle exists there; it may belong to someone else. A linked account is one that a scanned profile links to, or that links out itself. Drag nodes to reposition, scroll to zoom, drag the background to pan, click a finding to open its URL.</p>
     <div id="graph-result" class="result">
+      <ul class="legend" aria-label="Map legend">
+        <li><span class="key identifier"></span>What you entered</li>
+        <li><span class="key finding"></span>Name match only</li>
+        <li><span class="key linked"></span>Linked by a profile</li>
+        <li><span class="key breach"></span>Breach or malware log</li>
+      </ul>
       <div class="graph-wrap">
         <canvas id="graph-canvas" width="900" height="520"></canvas>
         <div id="graph-tooltip" class="graph-tooltip"></div>
       </div>
+      <details id="graph-table"></details>
     </div>
   </section>
 

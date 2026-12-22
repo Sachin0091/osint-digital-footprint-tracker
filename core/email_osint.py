@@ -8,6 +8,7 @@ providers can change these endpoints at any time.
 import asyncio
 import re
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 import dns.resolver
 import httpx
@@ -31,6 +32,7 @@ class EmailReport:
     has_mx: bool | None = None
     mx_hosts: list[str] = field(default_factory=list)
     breaches: list[str] = field(default_factory=list)
+    breach_details: list[dict] = field(default_factory=list)  # name, year, data types
     breach_check_note: str = ""
     providers: list[ProviderResult] = field(default_factory=list)
     enrichment: dict | None = None
@@ -129,27 +131,60 @@ async def _check_providers(email: str) -> list[ProviderResult]:
         )
 
 
-async def _check_breaches(email: str) -> tuple[list[str], str]:
+async def _check_xposedornot(email: str) -> tuple[list[dict], str]:
+    """Free breach lookup, no key. Returns breach names and the *types* of data
+    exposed; the service never returns leaked passwords or records."""
+    try:
+        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as client:
+            r = await client.get(
+                "https://api.xposedornot.com/v1/breach-analytics",
+                params={"email": email},
+                timeout=REQUEST_TIMEOUT * 2,
+            )
+        if r.status_code == 404:
+            return [], ""
+        if r.status_code != 200:
+            return [], f"XposedOrNot returned status {r.status_code}"
+        rows = (r.json().get("ExposedBreaches") or {}).get("breaches_details") or []
+        return [
+            {
+                "name": b["breach"],
+                "year": str(b.get("xposed_date") or ""),
+                "data": [t.strip() for t in (b.get("xposed_data") or "").split(";") if t.strip()],
+            }
+            for b in rows
+        ], ""
+    except Exception as exc:
+        return [], f"XposedOrNot lookup failed: {type(exc).__name__}"
+
+
+async def _check_hibp(email: str) -> tuple[list[str], str]:
     if not HIBP_API_KEY:
-        return [], (
-            "Skipped: HaveIBeenPwned's breach-search API requires a paid key "
-            "(HIBP_API_KEY in .env). Free k-anonymity password checks don't "
-            "apply here since we're looking up an email, not a password."
-        )
+        return [], ""
     headers = {"hibp-api-key": HIBP_API_KEY, "User-Agent": USER_AGENT}
     try:
         async with httpx.AsyncClient(headers=headers) as client:
             r = await client.get(
-                f"https://haveibeenpwned.com/api/v3/breachedaccount/{email}",
+                f"https://haveibeenpwned.com/api/v3/breachedaccount/{quote(email, safe='')}",
                 timeout=REQUEST_TIMEOUT,
             )
         if r.status_code == 404:
-            return [], "No breaches found."
+            return [], ""
         if r.status_code == 200:
             return [b["Name"] for b in r.json()], ""
         return [], f"HIBP returned status {r.status_code}"
     except Exception as exc:
         return [], f"HIBP lookup failed: {exc}"
+
+
+async def _check_breaches(email: str) -> tuple[list[dict], str]:
+    (details, xon_note), (hibp_names, hibp_note) = await asyncio.gather(
+        _check_xposedornot(email), _check_hibp(email)
+    )
+    known = {d["name"].lower() for d in details}
+    details = details + [{"name": n, "year": "", "data": []} for n in hibp_names if n.lower() not in known]
+    note = "; ".join(filter(None, [xon_note, hibp_note]))
+    return details, note or ("" if details else "No breaches found.")
 
 
 async def _check_enrichment(email: str) -> tuple[dict | None, str]:
@@ -188,10 +223,18 @@ async def check_email_async(email: str) -> EmailReport:
     if not report.valid_format:
         return report
 
-    report.has_mx, report.mx_hosts = check_mx(email)
-    report.breaches, report.breach_check_note = await _check_breaches(email)
-    report.providers = await _check_providers(email)
-    report.enrichment, report.enrichment_note = await _check_enrichment(email)
+    (
+        (report.has_mx, report.mx_hosts),
+        (report.breach_details, report.breach_check_note),
+        report.providers,
+        (report.enrichment, report.enrichment_note),
+    ) = await asyncio.gather(
+        asyncio.to_thread(check_mx, email),
+        _check_breaches(email),
+        _check_providers(email),
+        _check_enrichment(email),
+    )
+    report.breaches = [b["name"] for b in report.breach_details]
     return report
 
 
