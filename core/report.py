@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from xml.sax.saxutils import escape
+
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
@@ -17,6 +19,10 @@ def save_json(profile: ProfileReport, output_path: str) -> None:
 
 
 def _table(rows: list[list[str]]) -> Table:
+    body = getSampleStyleSheet()["BodyText"]
+    body.fontSize, body.leading = 8, 10
+    # Paragraph cells wrap; plain strings run off the page.
+    rows = [rows[0]] + [[Paragraph(escape(str(c)), body) for c in row] for row in rows[1:]]
     t = Table(rows, colWidths=[4 * cm, 12 * cm])
     t.setStyle(
         TableStyle(
@@ -41,8 +47,13 @@ def save_pdf(profile: ProfileReport, output_path: str) -> None:
         Spacer(1, 0.5 * cm),
     ]
 
+    if profile.actions:
+        story.append(Paragraph("What to fix first", styles["Heading2"]))
+        story.append(_table([["Priority", "Action"]] + [[a.severity, f"{a.title}. {a.detail}"] for a in profile.actions]))
+        story.append(Spacer(1, 0.5 * cm))
+
     if profile.username:
-        story.append(Paragraph(f"Username: {profile.username.username}", styles["Heading2"]))
+        story.append(Paragraph(f"Username: {escape(profile.username.username)}", styles["Heading2"]))
         rows = [["Site", "Status"]]
         for r in profile.username.found:
             rows.append([r.site, f"FOUND — {r.url}"])
@@ -52,8 +63,9 @@ def save_pdf(profile: ProfileReport, output_path: str) -> None:
         story.append(Spacer(1, 0.5 * cm))
 
     if profile.email:
-        story.append(Paragraph(f"Email: {profile.email.email}", styles["Heading2"]))
+        story.append(Paragraph(f"Email: {escape(profile.email.email)}", styles["Heading2"]))
         rows = [
+            ["Field", "Value"],
             ["Valid format", str(profile.email.valid_format)],
             ["Has MX record", str(profile.email.has_mx)],
             ["Breaches", ", ".join(profile.email.breaches) or "none / not checked"],
@@ -63,9 +75,29 @@ def save_pdf(profile: ProfileReport, output_path: str) -> None:
         story.append(_table(rows))
         story.append(Spacer(1, 0.5 * cm))
 
+    if profile.leaks:
+        story.append(Paragraph("Password-stealing malware logs", styles["Heading2"]))
+        rows = [["Target", "Result"]]
+        for r in profile.leaks:
+            rows += [[r.target, f"{e.title}, {e.date}. {e.detail}" + (" (name match only)" if e.name_only else "")] for e in r.exposures]
+            rows += [[r.target, f"{s.name}: {s.note}"] for s in r.sources if not s.ok]
+            if not r.exposures and all(s.ok for s in r.sources):
+                rows.append([r.target, "none found"])
+        story.append(_table(rows))
+        story.append(Spacer(1, 0.5 * cm))
+
+    if profile.links and profile.links.links:
+        story.append(Paragraph("Links published on profiles", styles["Heading2"]))
+        rows = [["From", "To"]]
+        for link in profile.links.links:
+            rows.append([f"{link.from_site}: {link.from_handle}", link.url + (" (verified)" if link.verified else "")])
+        story.append(_table(rows))
+        story.append(Spacer(1, 0.5 * cm))
+
     if profile.phone:
-        story.append(Paragraph(f"Phone: {profile.phone.raw_input}", styles["Heading2"]))
+        story.append(Paragraph(f"Phone: {escape(profile.phone.raw_input)}", styles["Heading2"]))
         rows = [
+            ["Field", "Value"],
             ["Valid", str(profile.phone.valid)],
             ["E.164", profile.phone.e164],
             ["Region", profile.phone.region],
@@ -76,8 +108,9 @@ def save_pdf(profile: ProfileReport, output_path: str) -> None:
         story.append(Spacer(1, 0.5 * cm))
 
     if profile.image:
-        story.append(Paragraph(f"Image: {profile.image.filename}", styles["Heading2"]))
+        story.append(Paragraph(f"Image: {escape(profile.image.filename)}", styles["Heading2"]))
         rows = [
+            ["Field", "Value"],
             ["Has GPS", str(profile.image.has_gps)],
             ["Coordinates", f"{profile.image.latitude}, {profile.image.longitude}" if profile.image.has_gps else "n/a"],
             ["Camera", f"{profile.image.camera_make} {profile.image.camera_model}"],
