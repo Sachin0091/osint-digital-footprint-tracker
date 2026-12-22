@@ -8,3 +8,4 @@ venv/
 reports/
 *.log
 .pytest_cache/
+data/cache.db*

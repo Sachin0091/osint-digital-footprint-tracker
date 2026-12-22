@@ -23,6 +23,31 @@ function setLoading(elId) {
   document.getElementById(elId).innerHTML = '<p class="loading">Querying platforms…</p>';
 }
 
+function showError(elId, message) {
+  document.getElementById(elId).innerHTML = `<p class="muted">${esc(message)}</p>`;
+}
+
+// Fetch JSON, or show the server's error message in elId and return null.
+async function getJson(url, elId, options) {
+  try {
+    const res = await fetch(url, options);
+    const data = await res.json();
+    if (res.ok) return data;
+    showError(elId, typeof data.detail === "string" ? data.detail : "The request was rejected.");
+  } catch {
+    showError(elId, "The scan failed. Check that the server is still running.");
+  }
+  return null;
+}
+
+function breachTable(details) {
+  if (!details.length) return "";
+  const rows = details
+    .map((b) => `<tr><td>${esc(b.name)}</td><td>${esc(b.year)}</td><td>${esc(b.data.join(", ") || "not listed")}</td></tr>`)
+    .join("");
+  return `<table><tr><th>Breach</th><th>Year</th><th>Data types exposed</th></tr>${rows}</table>`;
+}
+
 function statusTag(exists) {
   if (exists === true) return '<span class="tag found">FOUND</span>';
   if (exists === false) return '<span class="tag not-found">not found</span>';
@@ -34,12 +59,12 @@ async function runUsername() {
   const permutations = document.getElementById("u-permutations").checked;
   if (!name) return;
   setLoading("username-result");
-  const res = await fetch(`${API}/api/username/${encodeURIComponent(name)}?permutations=${permutations}`);
-  const data = await res.json();
+  const data = await getJson(`${API}/api/username/${encodeURIComponent(name)}?permutations=${permutations}`, "username-result");
+  if (!data) return;
   let rows = data.found
     .map(
       (r) =>
-        `<tr><td>${esc(r.site)}</td><td>${esc(r.confidence)}</td>${permutations ? `<td>${esc(r.variant)}</td>` : ""}<td><a href="${escAttr(r.url)}" target="_blank">${esc(r.url)}</a></td></tr>`
+        `<tr><td>${esc(r.site)}</td><td>${esc(r.confidence)}</td>${permutations ? `<td>${esc(r.variant)}</td>` : ""}<td><a href="${escAttr(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.url)}</a></td></tr>`
     )
     .join("");
   const variantNote = permutations
@@ -58,17 +83,107 @@ async function runEmail() {
   const address = document.getElementById("e-address").value.trim();
   if (!address) return;
   setLoading("email-result");
-  const res = await fetch(`${API}/api/email/${encodeURIComponent(address)}`);
-  const data = await res.json();
+  const data = await getJson(`${API}/api/email/${encodeURIComponent(address)}`, "email-result");
+  if (!data) return;
   let providerRows = data.providers
     .map((p) => `<tr><td>${esc(p.provider)}</td><td>${statusTag(p.exists)}</td><td class="muted">${esc(p.note)}</td></tr>`)
     .join("");
   document.getElementById("email-result").innerHTML = `
     <div class="card">
       <p>Valid format: <strong>${esc(data.valid_format)}</strong> · Has MX: <strong>${esc(data.has_mx)}</strong></p>
-      <p>Breaches: <strong>${esc(data.breaches.join(", ") || "none")}</strong> <span class="muted">${esc(data.breach_check_note)}</span></p>
+      <p>Breaches: <strong>${data.breach_details.length}</strong> <span class="muted">${esc(data.breach_check_note)}</span></p>
+      ${breachTable(data.breach_details)}
       <table><tr><th>Provider</th><th>Status</th><th>Note</th></tr>${providerRows}</table>
     </div>`;
+}
+
+const LEAK_KINDS = { breach: "Breach", infostealer: "Malware log", ransomware: "Ransomware site" };
+
+function exposureTable(exposures) {
+  const rows = exposures
+    .map((e) => `<tr><td>${esc(e.date || "unknown")}</td><td>${esc(LEAK_KINDS[e.kind] || e.kind)}</td><td>${e.target ? `${esc(e.target)}: ` : ""}${esc(e.title)}${e.name_only ? ' <span class="tag inconclusive">name match only</span>' : ""}</td><td>${esc(e.detail)}</td><td>${esc(e.source)}</td></tr>`)
+    .join("");
+  return `<table class="exposures"><tr><th>Date</th><th>Kind</th><th>Finding</th><th>Detail</th><th>Source</th></tr>${rows}</table>`;
+}
+
+function leakReportHtml(d) {
+  const failed = d.sources.filter((s) => !s.ok);
+  const summary = d.exposures.length
+    ? `<strong>${d.exposures.length}</strong> exposure(s) for <strong>${esc(d.target)}</strong>`
+    : `Nothing found for <strong>${esc(d.target)}</strong>${failed.length ? " in the sources that answered" : ""}`;
+  const notes = failed.map((s) => `<p class="muted">${esc(s.name)} not checked: ${esc(s.note)}</p>`).join("");
+  return `<p>${summary} <span class="muted">(${esc(d.target_type)}; checked ${esc(d.sources.filter((s) => s.ok).map((s) => s.name).join(", ") || "nothing")})</span></p>${notes}${d.exposures.length ? exposureTable(d.exposures) : ""}`;
+}
+
+function leakTarget() {
+  return {
+    target: document.getElementById("l-target").value.trim(),
+    target_type: document.getElementById("l-type").value || null,
+  };
+}
+
+document.getElementById("leak-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const { target, target_type } = leakTarget();
+  if (!target) return;
+  setLoading("leak-result");
+  const params = new URLSearchParams({ target });
+  if (target_type) params.set("target_type", target_type);
+  const data = await getJson(`${API}/api/leaks?${params}`, "leak-result");
+  if (data) document.getElementById("leak-result").innerHTML = `<div class="card">${leakReportHtml(data)}</div>`;
+});
+
+document.getElementById("l-watch").addEventListener("click", async () => {
+  const { target, target_type } = leakTarget();
+  if (!target) return;
+  const authorized = document.getElementById("l-authorized").checked;
+  const added = await getJson(`${API}/api/watch`, "watch-message", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, target_type, authorized }),
+  });
+  if (!added) return;
+  showError("watch-message", `Added ${added.target}. Check the watchlist to record what is already known.`);
+  loadWatchlist();
+});
+
+document.getElementById("watch-check").addEventListener("click", async (ev) => {
+  const button = ev.currentTarget;
+  button.disabled = true;
+  setLoading("watch-message");
+  const data = await getJson(`${API}/api/watch/check`, "watch-message", { method: "POST" });
+  button.disabled = false;
+  if (!data) return;
+  showError("watch-message", data.new ? `${data.new} new exposure(s) found.` : "No new exposures since the last check.");
+  loadWatchlist();
+});
+
+document.getElementById("watch-result").addEventListener("click", async (ev) => {
+  const id = ev.target.dataset.remove;
+  if (!id) return;
+  if (await getJson(`${API}/api/watch/${encodeURIComponent(id)}`, "watch-message", { method: "DELETE" })) loadWatchlist();
+});
+
+document.querySelector('.tab-btn[data-tab="leaks"]').addEventListener("click", loadWatchlist);
+
+async function loadWatchlist() {
+  const data = await getJson(`${API}/api/watch`, "watch-result");
+  if (!data) return;
+  if (!data.watches.length) {
+    showError("watch-result", "Nothing on the watchlist yet.");
+    return;
+  }
+  const rows = data.watches
+    .map((w) => {
+      const checked = w.last_checked ? new Date(w.last_checked).toLocaleString() : "never";
+      const failed = w.failed_sources.length ? `<br><span class="muted">Not checked: ${esc(w.failed_sources.join(", "))}</span>` : "";
+      return `<tr><td>${esc(w.target)}</td><td>${esc(w.target_type)}</td><td>${esc(checked)}${failed}</td><td>${w.last_checked ? Number(w.known_count) : ""}</td><td><button class="small" data-remove="${Number(w.id)}" aria-label="Remove ${escAttr(w.target)}">Remove</button></td></tr>`;
+    })
+    .join("");
+  const alerts = data.alerts.map((a) => ({ ...a.exposure, target: a.target }));
+  document.getElementById("watch-result").innerHTML = `
+    <div class="card"><h3>New since monitoring began</h3>${alerts.length ? exposureTable(alerts) : '<p class="muted">No new exposures. The first check of a target only records what is already known.</p>'}</div>
+    <div class="card"><h3>Watched targets</h3><table><tr><th>Target</th><th>Type</th><th>Last checked</th><th>Known exposures</th><th></th></tr>${rows}</table></div>`;
 }
 
 async function runPhone() {
@@ -104,11 +219,11 @@ async function runImage() {
   const res = await fetch(`${API}/api/image`, { method: "POST", body: form });
   const d = await res.json();
   const gpsCell = d.has_gps
-    ? `${esc(d.latitude)}, ${esc(d.longitude)} — <a href="${escAttr(d.maps_url)}" target="_blank">view map</a>`
+    ? `${esc(d.latitude)}, ${esc(d.longitude)} — <a href="${escAttr(d.maps_url)}" target="_blank" rel="noopener noreferrer">view map</a>`
     : "none";
   const links = Object.entries(d.reverse_search_links)
     .filter(([k]) => k !== "note")
-    .map(([k, v]) => `<a href="${escAttr(v)}" target="_blank">${esc(k)}</a>`)
+    .map(([k, v]) => `<a href="${escAttr(v)}" target="_blank" rel="noopener noreferrer">${esc(k)}</a>`)
     .join(" · ");
   document.getElementById("image-result").innerHTML = `
     <div class="card">
@@ -125,10 +240,80 @@ async function runProfile() {
   const params = buildProfileParams();
   if (!params) return;
   setLoading("profile-result");
-  const res = await fetch(`${API}/api/profile?${params}`);
-  const d = await res.json();
-  document.getElementById("profile-result").innerHTML = `<div class="card"><pre>${esc(JSON.stringify(d.summary, null, 2))}</pre></div>`;
+  const d = await getJson(`${API}/api/profile?${params}`, "profile-result");
+  if (!d) return;
+  showGraph(d.graph);
+
+  const cards = [];
+  const card = (title, body) => cards.push(`<div class="card"><h3>${title}</h3>${body}</div>`);
+  if (d.actions.length) {
+    const items = d.actions
+      .map((a) => `<li><span class="tag ${escAttr(a.severity)}">${esc(a.severity)}</span> <strong>${esc(a.title)}</strong><br><span class="muted">${esc(a.detail)}</span></li>`)
+      .join("");
+    card("What to fix first", `<ul class="actions">${items}</ul>`);
+  }
+  if (d.links?.links.length) {
+    const rows = d.links.links
+      .map((l) => `<tr><td>${esc(l.from_site)}: ${esc(l.from_handle)}</td><td><a href="${escAttr(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.url)}</a></td><td>${l.verified ? "verified" : "self-declared"}</td></tr>`)
+      .join("");
+    card("Links published on profiles", `<table><tr><th>From</th><th>To</th><th>Evidence</th></tr>${rows}</table>`);
+  }
+  if (d.links?.details.length) {
+    const rows = d.links.details
+      .map((p) => `<tr><td><a href="${escAttr(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.site)}: ${esc(p.handle)}</a></td><td>${esc(p.created || "unknown")}</td><td>${esc(p.exposes.join(", ") || "nothing extra")}</td></tr>`)
+      .join("");
+    card("Personal data these profiles make public", `<table><tr><th>Profile</th><th>Created</th><th>Kinds of data shown</th></tr>${rows}</table>`);
+  }
+  if (d.email) {
+    card("Email breaches", breachTable(d.email.breach_details) || `<p class="muted">${esc(d.email.valid_format ? d.email.breach_check_note : "That is not a valid email address.")}</p>`);
+  }
+  if (d.leaks.length) {
+    card("Password-stealing malware logs", d.leaks.map(leakReportHtml).join(""));
+  }
+  if (d.username) {
+    const rows = d.username.found
+      .map((f) => `<tr><td>${esc(f.site)}</td><td><a href="${escAttr(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.url)}</a></td></tr>`)
+      .join("");
+    card(
+      `${d.username.found.length} sites where this handle exists`,
+      `<p class="muted">Not proof of the same owner. ${d.username.inconclusive.length} other sites gave no reliable answer.</p><table><tr><th>Site</th><th>Profile</th></tr>${rows}</table>`
+    );
+  }
+  if (d.phone) {
+    card("Phone", `<p>${esc(d.phone.valid ? `${d.phone.international}, ${d.phone.region}, ${d.phone.carrier_name}` : d.phone.error || "Not a valid number.")}</p>`);
+  }
+  document.getElementById("profile-result").innerHTML =
+    `<div><button onclick="openTab('graph')">View map</button></div>${cards.join("")}`;
 }
+
+function openTab(name) {
+  document.querySelector(`.tab-btn[data-tab="${name}"]`).click();
+}
+
+async function countPasswordExposures(password) {
+  const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(password));
+  const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  const res = await fetch(`https://api.pwnedpasswords.com/range/${hash.slice(0, 5)}`, { headers: { "Add-Padding": "true" } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const line = (await res.text()).split("\n").find((l) => l.startsWith(hash.slice(5)));
+  return line ? Number(line.split(":")[1]) : 0;
+}
+
+document.getElementById("pw-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById("pw-value");
+  const password = input.value;
+  if (!password) return;
+  input.value = "";
+  try {
+    const count = await countPasswordExposures(password);
+    document.getElementById("password-result").innerHTML = count
+      ? `<div class="card"><span class="tag high">exposed</span> Seen ${count.toLocaleString()} times in breaches. Stop using it everywhere.</div>`
+      : `<div class="card"><span class="tag found">not found</span> Not in known breaches. That does not make it a strong password.</div>`;
+  } catch {
+    showError("password-result", "The lookup failed. Check your connection and try again.");
+  }
+});
 
 function buildProfileParams() {
   const username = document.getElementById("p-username").value.trim();
@@ -149,12 +334,14 @@ async function exportProfile(fmt) {
 }
 
 const NODE_COLORS = {
-  target: "#4fd1c5",
-  identifier: "#f6ad55",
-  finding: "#68a0e6",
+  target: "#e6e8eb",
+  identifier: "#e6e8eb",
+  finding: "#338ced",
+  linked: "#00a888",
+  breach: "#e76624",
 };
 
-const NODE_RADIUS = { target: 10, identifier: 8, finding: 6 };
+const NODE_RADIUS = { target: 10, identifier: 8, finding: 6, linked: 7, breach: 6 };
 
 // Single mutable graph simulation, driven by requestAnimationFrame so nodes
 // can be dragged, the view panned/zoomed, and findings clicked to open.
@@ -254,10 +441,11 @@ function drawFrame() {
   ctx.translate(camera.x, camera.y);
   ctx.scale(camera.scale, camera.scale);
 
-  ctx.strokeStyle = "#2a2f3a";
-  ctx.lineWidth = 1;
   edges.forEach((e) => {
     if (!e._a || !e._b) return;
+    const published = e.relation === "links to" || e.relation === "verified link";
+    ctx.strokeStyle = published ? NODE_COLORS.linked : "#475063";
+    ctx.lineWidth = published ? 2 : 1;
     ctx.beginPath();
     ctx.moveTo(e._a.x, e._a.y);
     ctx.lineTo(e._b.x, e._b.y);
@@ -267,7 +455,15 @@ function drawFrame() {
   nodes.forEach((n) => {
     const radius = NODE_RADIUS[n.type] || 6;
     ctx.beginPath();
-    ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
+    if (n.type === "breach") {
+      ctx.moveTo(n.x, n.y - radius);
+      ctx.lineTo(n.x + radius, n.y);
+      ctx.lineTo(n.x, n.y + radius);
+      ctx.lineTo(n.x - radius, n.y);
+      ctx.closePath();
+    } else {
+      ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
+    }
     ctx.fillStyle = NODE_COLORS[n.type] || "#8b93a1";
     ctx.fill();
     if (n === graphState.hoverNode) {
@@ -339,7 +535,7 @@ function initGraphInteraction() {
 
   window.addEventListener("mouseup", () => {
     if (graphState.dragNode && !graphState.dragMoved && graphState.dragNode.url) {
-      window.open(graphState.dragNode.url, "_blank");
+      window.open(graphState.dragNode.url, "_blank", "noopener,noreferrer");
     }
     graphState.dragNode = null;
     graphState.panning = false;
@@ -369,8 +565,19 @@ async function runGraph() {
   if (email) p.set("email", email);
   if (phone) p.set("phone", phone);
 
-  const res = await fetch(`${API}/api/profile/graph?${p.toString()}`);
-  const data = await res.json();
+  const table = document.getElementById("graph-table");
+  table.innerHTML = "<summary>Scanning…</summary>";
+  const data = await getJson(`${API}/api/profile/graph?${p.toString()}`, "graph-table");
+  if (data) showGraph(data);
+}
+
+function showGraph(data) {
+  const label = new Map(data.nodes.map((n) => [n.id, n.label]));
+  const rows = data.edges
+    .map((e) => `<tr><td>${esc(label.get(e.source))}</td><td>${esc(e.relation)}</td><td>${esc(label.get(e.target))}</td></tr>`)
+    .join("");
+  document.getElementById("graph-table").innerHTML =
+    `<summary>Show the map as a table (${data.edges.length} connections)</summary><table><tr><th>From</th><th>Relation</th><th>To</th></tr>${rows}</table>`;
 
   const canvas = document.getElementById("graph-canvas");
   const nodes = data.nodes.map((n, i) => {
