@@ -108,6 +108,7 @@ def email_report_to_dict(report) -> dict:
         "has_mx": report.has_mx,
         "mx_hosts": report.mx_hosts,
         "breaches": report.breaches,
+        "breach_details": report.breach_details,
         "breach_check_note": report.breach_check_note,
         "providers": [p.__dict__ for p in report.providers],
     }

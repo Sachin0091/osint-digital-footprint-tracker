@@ -14,7 +14,9 @@ which variant matched.
 
 import asyncio
 import json
+import random
 import re
+import string
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +25,11 @@ import httpx
 from core.config import MAX_CONCURRENCY, REQUEST_TIMEOUT, USER_AGENT
 
 SITES_PATH = Path(__file__).resolve().parent.parent / "data" / "sites.json"
+
+# Handles are substituted into URLs, including the hostname on some sites
+# ("{}.tumblr.com"), so anything outside this set could redirect a request.
+_USERNAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}")
+_LOGIN_PATH_RE = re.compile(r"/(login|signin|sign_in|accounts/login)\b", re.I)
 
 _SUFFIXES = ["", "1", "01", "123", "_", ".", "official", "real"]
 
@@ -74,7 +81,11 @@ def generate_permutations(base: str, max_variants: int = 8) -> list[str]:
     return variants
 
 
-def _load_sites() -> list[dict]:
+def is_valid_username(name: str) -> bool:
+    return bool(_USERNAME_RE.fullmatch(name))
+
+
+def load_sites() -> list[dict]:
     with open(SITES_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -106,16 +117,44 @@ async def _check_site(client: httpx.AsyncClient, site: dict, username: str, sem:
                 site["name"], profile_url, None, site["category"], site["confidence"], username, error=str(exc)
             )
 
-    if site["method"] == "status_code":
-        exists = resp.status_code == 200
+    # Only an explicit "missing" status counts as not found. A 403, 429 or 5xx
+    # means the site refused to answer, which says nothing about the account.
+    note = None
+    if resp.status_code in site.get("missing_status", [404, 410]):
+        exists = False
+    elif resp.status_code != 200:
+        exists, note = None, f"HTTP {resp.status_code}"
+    elif resp.history and _LOGIN_PATH_RE.search(resp.url.path):
+        exists, note = None, "redirected to a login page"
+    elif site["method"] == "status_code":
+        exists = True
     elif site["method"] == "message":
-        exists = site["not_found_text"] not in resp.text if resp.status_code == 200 else False
+        exists = site["not_found_text"] not in resp.text
     else:
         return SiteResult(
             site["name"], profile_url, None, site["category"], site["confidence"], username, error="unknown method"
         )
 
-    return SiteResult(site["name"], profile_url, exists, site["category"], site["confidence"], username)
+    return SiteResult(site["name"], profile_url, exists, site["category"], site["confidence"], username, error=note)
+
+
+def _control_handle() -> str:
+    return "q" + "".join(random.choices(string.ascii_lowercase + string.digits, k=13))
+
+
+async def _drop_false_positives(client, sites: list[dict], results: list[SiteResult], sem) -> None:
+    """Re-ask every site that said "found" about a handle nobody has.
+
+    A site that also "finds" the random handle answers yes to everything, so
+    its hits are downgraded to inconclusive.
+    """
+    hit_names = {r.site for r in results if r.exists}
+    to_test = [s for s in sites if s["name"] in hit_names]
+    controls = await asyncio.gather(*(_check_site(client, s, _control_handle(), sem) for s in to_test))
+    unreliable = {c.site for c in controls if c.exists}
+    for r in results:
+        if r.exists and r.site in unreliable:
+            r.exists, r.error = None, "site reports every username as existing"
 
 
 async def check_username_async(
@@ -123,11 +162,14 @@ async def check_username_async(
     categories: list[str] | None = None,
     check_permutations: bool = False,
 ) -> UsernameReport:
-    sites = _load_sites()
+    sites = load_sites()
     if categories:
         sites = [s for s in sites if s["category"] in categories]
 
-    variants = generate_permutations(username) if check_permutations else [username]
+    variants = generate_permutations(username) if check_permutations else [username.strip()]
+    variants = [v for v in variants if is_valid_username(v)]
+    if not variants:
+        raise ValueError("Username may only contain letters, digits, '_', '.' and '-' (max 64 characters).")
 
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     headers = {"User-Agent": USER_AGENT}
@@ -136,6 +178,7 @@ async def check_username_async(
         results = await asyncio.gather(
             *(_check_site(client, s, v, sem) for v in variants for s in sites)
         )
+        await _drop_false_positives(client, sites, results, sem)
 
     report = UsernameReport(username=username, variants_checked=variants)
     # Keep only the best (first-found) hit per site to avoid duplicate rows
