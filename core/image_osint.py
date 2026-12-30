@@ -50,10 +50,13 @@ def analyze_image(path: str) -> ImageReport:
     lat_tag, lat_ref = tags.get("GPS GPSLatitude"), tags.get("GPS GPSLatitudeRef")
     lon_tag, lon_ref = tags.get("GPS GPSLongitude"), tags.get("GPS GPSLongitudeRef")
     if lat_tag and lon_tag and lat_ref and lon_ref:
-        report.has_gps = True
-        report.latitude = _to_decimal(lat_tag.values, str(lat_ref))
-        report.longitude = _to_decimal(lon_tag.values, str(lon_ref))
-        report.maps_url = f"https://www.google.com/maps?q={report.latitude},{report.longitude}"
+        try:
+            report.latitude = _to_decimal(lat_tag.values, str(lat_ref))
+            report.longitude = _to_decimal(lon_tag.values, str(lon_ref))
+            report.has_gps = True
+            report.maps_url = f"https://www.google.com/maps?q={report.latitude},{report.longitude}"
+        except (ZeroDivisionError, ValueError, AttributeError):  # damaged or crafted coordinates
+            report.latitude = report.longitude = None
 
     report.camera_make = str(tags.get("Image Make", ""))
     report.camera_model = str(tags.get("Image Model", ""))
