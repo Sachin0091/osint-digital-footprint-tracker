@@ -38,84 +38,105 @@ def _table(rows: list[list[str]]) -> Table:
     return t
 
 
+def _action_rows(actions) -> list[list[str]]:
+    return [["Priority", "Action"]] + [[a.severity, f"{a.title}. {a.detail}"] for a in actions]
+
+
+def _username_rows(username) -> list[list[str]]:
+    rows = [["Site", "Status"]]
+    rows += [[r.site, f"FOUND — {r.url}"] for r in username.found]
+    rows += [[r.site, "inconclusive"] for r in username.inconclusive]
+    return rows
+
+
+def _email_rows(email) -> list[list[str]]:
+    rows = [
+        ["Field", "Value"],
+        ["Valid format", str(email.valid_format)],
+        ["Has MX record", str(email.has_mx)],
+        ["Breaches", ", ".join(email.breaches) or "none / not checked"],
+    ]
+    for p in email.providers:
+        if p.exists is None:
+            status = "inconclusive"
+        else:
+            status = "registered" if p.exists else "not registered"
+        rows.append([p.provider, status])
+    return rows
+
+
+def _leak_rows(leaks) -> list[list[str]]:
+    rows = [["Target", "Result"]]
+    for r in leaks:
+        for e in r.exposures:
+            note = " (name match only)" if e.name_only else ""
+            rows.append([r.target, f"{e.title}, {e.date}. {e.detail}{note}"])
+        failed = [s for s in r.sources if not s.ok]
+        for s in failed:
+            rows.append([r.target, f"{s.name}: {s.note}"])
+        if not r.exposures and not failed:
+            rows.append([r.target, "none found"])
+    return rows
+
+
+def _link_rows(links) -> list[list[str]]:
+    rows = [["From", "To"]]
+    for link in links:
+        note = " (verified)" if link.verified else ""
+        rows.append([f"{link.from_site}: {link.from_handle}", link.url + note])
+    return rows
+
+
+def _phone_rows(phone) -> list[list[str]]:
+    return [
+        ["Field", "Value"],
+        ["Valid", str(phone.valid)],
+        ["E.164", phone.e164],
+        ["Region", phone.region],
+        ["Carrier", phone.carrier_name],
+        ["Line type", phone.line_type],
+    ]
+
+
+def _image_rows(image) -> list[list[str]]:
+    return [
+        ["Field", "Value"],
+        ["Has GPS", str(image.has_gps)],
+        ["Coordinates", f"{image.latitude}, {image.longitude}" if image.has_gps else "n/a"],
+        ["Camera", f"{image.camera_make} {image.camera_model}"],
+        ["Captured", image.datetime_original],
+    ]
+
+
+def _sections(profile: ProfileReport) -> list[tuple[str, list[list[str]]]]:
+    """A heading and table rows for each part of the report that has data."""
+    sections = []
+    if profile.actions:
+        sections.append(("What to fix first", _action_rows(profile.actions)))
+    if profile.username:
+        sections.append((f"Username: {profile.username.username}", _username_rows(profile.username)))
+    if profile.email:
+        sections.append((f"Email: {profile.email.email}", _email_rows(profile.email)))
+    if profile.leaks:
+        sections.append(("Password-stealing malware logs", _leak_rows(profile.leaks)))
+    if profile.links and profile.links.links:
+        sections.append(("Links published on profiles", _link_rows(profile.links.links)))
+    if profile.phone:
+        sections.append((f"Phone: {profile.phone.raw_input}", _phone_rows(profile.phone)))
+    if profile.image:
+        sections.append((f"Image: {profile.image.filename}", _image_rows(profile.image)))
+    return sections
+
+
 def save_pdf(profile: ProfileReport, output_path: str) -> None:
     styles = getSampleStyleSheet()
-    doc = SimpleDocTemplate(output_path, pagesize=A4)
     story = [
         Paragraph("OSINT Digital Footprint Report", styles["Title"]),
         Paragraph(f"Generated: {profile.generated_at}", styles["Normal"]),
         Spacer(1, 0.5 * cm),
     ]
-
-    if profile.actions:
-        story.append(Paragraph("What to fix first", styles["Heading2"]))
-        story.append(_table([["Priority", "Action"]] + [[a.severity, f"{a.title}. {a.detail}"] for a in profile.actions]))
-        story.append(Spacer(1, 0.5 * cm))
-
-    if profile.username:
-        story.append(Paragraph(f"Username: {escape(profile.username.username)}", styles["Heading2"]))
-        rows = [["Site", "Status"]]
-        for r in profile.username.found:
-            rows.append([r.site, f"FOUND — {r.url}"])
-        for r in profile.username.inconclusive:
-            rows.append([r.site, "inconclusive"])
+    for heading, rows in _sections(profile):
+        story.append(Paragraph(escape(heading), styles["Heading2"]))
         story.append(_table(rows))
         story.append(Spacer(1, 0.5 * cm))
-
-    if profile.email:
-        story.append(Paragraph(f"Email: {escape(profile.email.email)}", styles["Heading2"]))
-        rows = [
-            ["Field", "Value"],
-            ["Valid format", str(profile.email.valid_format)],
-            ["Has MX record", str(profile.email.has_mx)],
-            ["Breaches", ", ".join(profile.email.breaches) or "none / not checked"],
-        ]
-        for p in profile.email.providers:
-            rows.append([p.provider, "registered" if p.exists else ("inconclusive" if p.exists is None else "not registered")])
-        story.append(_table(rows))
-        story.append(Spacer(1, 0.5 * cm))
-
-    if profile.leaks:
-        story.append(Paragraph("Password-stealing malware logs", styles["Heading2"]))
-        rows = [["Target", "Result"]]
-        for r in profile.leaks:
-            rows += [[r.target, f"{e.title}, {e.date}. {e.detail}" + (" (name match only)" if e.name_only else "")] for e in r.exposures]
-            rows += [[r.target, f"{s.name}: {s.note}"] for s in r.sources if not s.ok]
-            if not r.exposures and all(s.ok for s in r.sources):
-                rows.append([r.target, "none found"])
-        story.append(_table(rows))
-        story.append(Spacer(1, 0.5 * cm))
-
-    if profile.links and profile.links.links:
-        story.append(Paragraph("Links published on profiles", styles["Heading2"]))
-        rows = [["From", "To"]]
-        for link in profile.links.links:
-            rows.append([f"{link.from_site}: {link.from_handle}", link.url + (" (verified)" if link.verified else "")])
-        story.append(_table(rows))
-        story.append(Spacer(1, 0.5 * cm))
-
-    if profile.phone:
-        story.append(Paragraph(f"Phone: {escape(profile.phone.raw_input)}", styles["Heading2"]))
-        rows = [
-            ["Field", "Value"],
-            ["Valid", str(profile.phone.valid)],
-            ["E.164", profile.phone.e164],
-            ["Region", profile.phone.region],
-            ["Carrier", profile.phone.carrier_name],
-            ["Line type", profile.phone.line_type],
-        ]
-        story.append(_table(rows))
-        story.append(Spacer(1, 0.5 * cm))
-
-    if profile.image:
-        story.append(Paragraph(f"Image: {escape(profile.image.filename)}", styles["Heading2"]))
-        rows = [
-            ["Field", "Value"],
-            ["Has GPS", str(profile.image.has_gps)],
-            ["Coordinates", f"{profile.image.latitude}, {profile.image.longitude}" if profile.image.has_gps else "n/a"],
-            ["Camera", f"{profile.image.camera_make} {profile.image.camera_model}"],
-            ["Captured", profile.image.datetime_original],
-        ]
-        story.append(_table(rows))
-
-    doc.build(story)
+    SimpleDocTemplate(output_path, pagesize=A4).build(story)
